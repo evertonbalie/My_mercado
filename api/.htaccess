@@ -1,0 +1,14 @@
+Options -Indexes
+RewriteEngine On
+
+# Repassa o header Authorization para o PHP (o Apache remove por padrão)
+RewriteCond %{HTTP:Authorization} .
+RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+
+# Bloqueia acesso direto a código, config, logs e testes
+RewriteRule ^(src|logs|tests)(/|$) - [F,L]
+RewriteRule ^(config|config\.example|bootstrap)\.php$ - [F,L]
+
+# Tudo que não for arquivo real vai para o front controller
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteRule ^ index.php [QSA,L]

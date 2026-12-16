@@ -1,0 +1,855 @@
+openapi: 3.1.0
+info:
+  title: My_mercado API
+  version: "1.0.0"
+  description: |
+    API REST JSON do My_mercado: produtos e estoque por lote, histórico de compras (NFC-e),
+    pesquisa de preços, vendas (PDV), fechamento de caixa e fila de chaves de NF-e/NFC-e
+    enviadas por aplicativo Android.
+
+    **Autenticação:** envie a chave no header `X-API-Key` (ou `Authorization: Bearer <chave>`).
+    Apenas `GET /v1/health` é público.
+
+    **Formato:** sucesso `{"data": ..., "meta": {...}}`; erro `{"error": {"code", "message", "details"}}`.
+    Datas/horas em ISO 8601 com fuso (`2026-09-09T19:01:10-03:00`); datas simples em `AAAA-MM-DD`.
+servers:
+  - url: http://my_mercado.test/api
+    description: Laragon (virtual host)
+  - url: http://localhost/My_mercado/api
+    description: Laragon (localhost)
+security:
+  - apiKey: []
+  - bearer: []
+tags:
+  - name: Sistema
+  - name: Produtos
+  - name: Estoque
+  - name: Compras
+  - name: Notas
+  - name: Preços
+  - name: Vendas
+  - name: Caixa
+  - name: Relatórios
+
+paths:
+  /v1/health:
+    get:
+      tags: [Sistema]
+      summary: Verifica se a API e o banco estão no ar
+      security: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      status: { type: string, example: ok }
+                      versao: { type: string, example: v1 }
+                      banco: { type: string, example: ok }
+                      hora_servidor: { type: string, format: date-time }
+
+  /v1/produtos:
+    get:
+      tags: [Produtos]
+      summary: Lista produtos com estoque total
+      parameters:
+        - { name: busca, in: query, schema: { type: string }, description: Trecho do nome ou código de barras exato }
+        - { name: codigo_barras, in: query, schema: { type: string } }
+        - { name: com_estoque, in: query, schema: { type: boolean }, description: Só produtos com estoque > 0 }
+        - $ref: "#/components/parameters/page"
+        - $ref: "#/components/parameters/per_page"
+      responses:
+        "200":
+          description: Lista paginada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/Produto" } }
+                  meta: { $ref: "#/components/schemas/Paginacao" }
+        "401": { $ref: "#/components/responses/NaoAutorizado" }
+        "422": { $ref: "#/components/responses/Validacao" }
+
+  /v1/produtos/{id}:
+    parameters:
+      - $ref: "#/components/parameters/id"
+    get:
+      tags: [Produtos]
+      summary: Detalhe do produto (lotes com saldo e última compra)
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/ProdutoDetalhe" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+    patch:
+      tags: [Produtos]
+      summary: Atualiza preço de venda e/ou código de barras
+      description: O código de barras também é gravado no histórico de compras do produto. Envie `codigo_barras` vazio para limpar.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                preco_venda: { type: number, minimum: 0, example: 3.49 }
+                codigo_barras: { type: [string, "null"], example: "7891234567895", description: 8 a 14 dígitos }
+      responses:
+        "200":
+          description: Produto atualizado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/ProdutoDetalhe" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+        "409": { $ref: "#/components/responses/Conflito" }
+        "422": { $ref: "#/components/responses/Validacao" }
+
+  /v1/produtos/codigo/{ean}:
+    get:
+      tags: [Produtos]
+      summary: Busca produto pelo código de barras
+      parameters:
+        - { name: ean, in: path, required: true, schema: { type: string, pattern: "^[0-9]{8,14}$" } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/ProdutoDetalhe" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+        "422": { $ref: "#/components/responses/Validacao" }
+
+  /v1/produtos/{id}/lotes:
+    get:
+      tags: [Estoque]
+      summary: Lotes do produto
+      parameters:
+        - $ref: "#/components/parameters/id"
+        - { name: todos, in: query, schema: { type: boolean }, description: Inclui lotes zerados }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/Lote" } }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+
+  /v1/produtos/{id}/movimentacoes:
+    post:
+      tags: [Estoque]
+      summary: Entrada, saída ou ajuste de estoque
+      description: |
+        - **entrada**: soma a quantidade no lote da `validade` (sem validade = lote sem data).
+        - **ajuste**: define a quantidade exata do lote da `validade`.
+        - **saida**: baixa em FIFO a partir do lote de validade mais antiga. Se faltar estoque, baixa o que existe
+          e informa o restante em `quantidade_nao_baixada`.
+        Aceita JSON ou formulário.
+      parameters:
+        - $ref: "#/components/parameters/id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [operacao, quantidade]
+              properties:
+                operacao: { type: string, enum: [entrada, saida, ajuste] }
+                quantidade: { type: number, exclusiveMinimum: 0, description: "Em ajuste aceita 0" }
+                validade: { type: string, format: date, description: "Não usar em saída" }
+            example: { operacao: entrada, quantidade: 12, validade: "2027-03-31" }
+      responses:
+        "201":
+          description: Movimentação registrada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      operacao: { type: string }
+                      quantidade: { type: number }
+                      validade: { type: [string, "null"], format: date }
+                      quantidade_nao_baixada: { type: number }
+                      produto: { $ref: "#/components/schemas/ProdutoDetalhe" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+        "422": { $ref: "#/components/responses/Validacao" }
+
+  /v1/estoque/vencendo:
+    get:
+      tags: [Estoque]
+      summary: Lotes com saldo que vencem em até N dias (inclui vencidos)
+      parameters:
+        - { name: dias, in: query, schema: { type: integer, default: 30, minimum: 0, maximum: 3650 } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        produto_id: { type: [integer, "null"] }
+                        nome_produto: { type: string }
+                        lote_id: { type: integer }
+                        validade: { type: string, format: date }
+                        quantidade: { type: number }
+                        dias_para_vencer: { type: integer }
+                        situacao: { $ref: "#/components/schemas/Situacao" }
+                  meta:
+                    type: object
+                    properties:
+                      dias: { type: integer }
+                      total: { type: integer }
+
+  /v1/compras:
+    get:
+      tags: [Compras]
+      summary: Histórico de itens comprados (NFC-e importadas)
+      parameters:
+        - { name: produto, in: query, schema: { type: string }, description: Trecho do nome }
+        - { name: local, in: query, schema: { type: string }, description: Trecho do nome do estabelecimento }
+        - { name: chave, in: query, schema: { type: string } }
+        - { name: codigo_barras, in: query, schema: { type: string } }
+        - { name: data_inicio, in: query, schema: { type: string, format: date }, description: Data de emissão inicial }
+        - { name: data_fim, in: query, schema: { type: string, format: date } }
+        - { name: order_by, in: query, schema: { type: string, enum: [data_emissao, data_importacao, produto, preco, local, id], default: data_emissao } }
+        - { name: order_dir, in: query, schema: { type: string, enum: [asc, desc], default: desc } }
+        - $ref: "#/components/parameters/page"
+        - $ref: "#/components/parameters/per_page"
+      responses:
+        "200":
+          description: Lista paginada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/Compra" } }
+                  meta: { $ref: "#/components/schemas/Paginacao" }
+        "422": { $ref: "#/components/responses/Validacao" }
+
+  /v1/compras/{id}:
+    get:
+      tags: [Compras]
+      summary: Detalhe de um item comprado
+      parameters:
+        - $ref: "#/components/parameters/id"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/Compra" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+
+  /v1/notas:
+    post:
+      tags: [Notas]
+      summary: Recebe a chave de acesso de NF-e/NFC-e enviada pelo app
+      description: |
+        Aceita os 44 dígitos, a chave formatada (espaços, pontos, traços) ou a URL do QR Code
+        (a chave é extraída do parâmetro `p`). A chave entra na fila `notas_recebidas`; a
+        importação dos itens continua no PC, pelo `importar.php` local.
+
+        É idempotente: reenviar a mesma chave devolve `200` com `ja_recebida: true`.
+        Se a chave já existe em `compras`, o status vem como `importada`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                chave: { type: string, description: "44 dígitos, chave formatada ou URL do QR Code", example: "26260199999999000191650010000001231123456780" }
+                url: { type: string, description: Alternativa a `chave` para a URL do QR Code }
+                qrcode: { type: string, description: Alias de `url` }
+                origem: { type: string, maxLength: 50, default: app, example: android }
+            example: { chave: "26260199999999000191650010000001231123456780", origem: android }
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                chave: { type: string }
+                url: { type: string }
+                qrcode: { type: string }
+                origem: { type: string }
+      responses:
+        "201":
+          description: Chave registrada na fila
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/NotaRecebida" }
+        "200":
+          description: Chave já estava na fila
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/NotaRecebida" }
+        "422": { $ref: "#/components/responses/Validacao" }
+
+  /v1/notas/recebidas:
+    get:
+      tags: [Notas]
+      summary: Fila de chaves recebidas do app
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [pendente, processando, importada, erro] } }
+        - { name: tipo, in: query, schema: { type: string, enum: [nfe, nfce, desconhecido] } }
+        - $ref: "#/components/parameters/page"
+        - $ref: "#/components/parameters/per_page"
+      responses:
+        "200":
+          description: Lista paginada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/NotaRecebida" } }
+                  meta:
+                    allOf:
+                      - $ref: "#/components/schemas/Paginacao"
+                      - type: object
+                        properties:
+                          pendentes: { type: integer }
+        "422": { $ref: "#/components/responses/Validacao" }
+
+  /v1/notas/recebidas/{id}:
+    parameters:
+      - $ref: "#/components/parameters/id"
+    get:
+      tags: [Notas]
+      summary: Detalhe de uma chave recebida
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/NotaRecebida" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+    patch:
+      tags: [Notas]
+      summary: Atualiza o status da chave na fila
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [pendente, processando, importada, erro] }
+                mensagem: { type: [string, "null"], maxLength: 500 }
+            example: { status: importada, mensagem: "Importada pelo importar.php" }
+      responses:
+        "200":
+          description: Status atualizado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/NotaRecebida" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+        "422": { $ref: "#/components/responses/Validacao" }
+
+  /v1/notas/{chave}:
+    get:
+      tags: [Compras]
+      summary: Itens de uma NFC-e agrupados
+      parameters:
+        - { name: chave, in: path, required: true, schema: { type: string, pattern: "^[0-9]{44}$" } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      chave: { type: string }
+                      numero_nota: { type: [string, "null"] }
+                      local: { type: [string, "null"] }
+                      data_emissao: { type: [string, "null"], format: date-time }
+                      data_importacao: { type: [string, "null"], format: date-time }
+                      quantidade_itens: { type: integer }
+                      valor_total: { type: number }
+                      url_consulta: { type: string, format: uri }
+                      itens: { type: array, items: { $ref: "#/components/schemas/Compra" } }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+        "422": { $ref: "#/components/responses/Validacao" }
+
+  /v1/precos/estatisticas:
+    get:
+      tags: [Preços]
+      summary: Mínimo, média e máximo do preço de custo
+      parameters:
+        - $ref: "#/components/parameters/produtoBusca"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      produto: { type: string }
+                      minimo: { type: [number, "null"] }
+                      media: { type: [number, "null"] }
+                      maximo: { type: [number, "null"] }
+                      quantidade_registros: { type: integer }
+        "422": { $ref: "#/components/responses/Validacao" }
+
+  /v1/precos/historico:
+    get:
+      tags: [Preços]
+      summary: Evolução do preço de custo (para gráfico)
+      parameters:
+        - $ref: "#/components/parameters/produtoBusca"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        compra_id: { type: integer }
+                        produto: { type: string }
+                        preco: { type: number }
+                        local: { type: [string, "null"] }
+                        data_emissao: { type: [string, "null"], format: date-time }
+                        data_importacao: { type: [string, "null"], format: date-time }
+        "422": { $ref: "#/components/responses/Validacao" }
+
+  /v1/precos/melhores:
+    get:
+      tags: [Preços]
+      summary: Menores preços já pagos
+      parameters:
+        - $ref: "#/components/parameters/produtoBusca"
+        - { name: limit, in: query, schema: { type: integer, default: 10, minimum: 1, maximum: 50 } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/Compra" } }
+        "422": { $ref: "#/components/responses/Validacao" }
+
+  /v1/vendas:
+    get:
+      tags: [Vendas]
+      summary: Vendas de um dia
+      parameters:
+        - $ref: "#/components/parameters/data"
+        - $ref: "#/components/parameters/fechado"
+        - $ref: "#/components/parameters/page"
+        - $ref: "#/components/parameters/per_page"
+      responses:
+        "200":
+          description: Lista paginada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/Venda" } }
+                  meta: { $ref: "#/components/schemas/Paginacao" }
+    post:
+      tags: [Vendas]
+      summary: Registra uma venda e baixa o estoque (FIFO)
+      description: |
+        Cada item aceita `produto_id` **ou** `nome_produto`. Sem `preco_unitario`, usa o preço de venda cadastrado
+        (produto sem preço retorna 422). Tudo é gravado numa transação. Como no PDV, o estoque pode ficar negativo.
+        Se `valor_recebido` for informado (> 0), precisa cobrir o total.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [itens]
+              properties:
+                itens:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  items:
+                    type: object
+                    required: [quantidade]
+                    properties:
+                      produto_id: { type: integer }
+                      nome_produto: { type: string }
+                      quantidade: { type: number, exclusiveMinimum: 0 }
+                      preco_unitario: { type: number, minimum: 0 }
+                valor_recebido: { type: number, minimum: 0 }
+            example:
+              itens:
+                - { produto_id: 4, quantidade: 2 }
+                - { nome_produto: "ARROZ PARB FAZENDA T1 1KG", quantidade: 1, preco_unitario: 5.5 }
+              valor_recebido: 20
+      responses:
+        "201":
+          description: Venda registrada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      total: { type: number }
+                      valor_recebido: { type: number }
+                      troco: { type: number }
+                      itens: { type: array, items: { $ref: "#/components/schemas/Venda" } }
+        "422": { $ref: "#/components/responses/Validacao" }
+
+  /v1/vendas/{id}:
+    parameters:
+      - $ref: "#/components/parameters/id"
+    get:
+      tags: [Vendas]
+      summary: Detalhe de uma venda
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/Venda" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+    delete:
+      tags: [Vendas]
+      summary: Estorna a venda (devolve o estoque e apaga o registro)
+      responses:
+        "204": { description: Estornada }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+        "409": { $ref: "#/components/responses/Conflito" }
+
+  /v1/caixa/resumo:
+    get:
+      tags: [Caixa]
+      summary: Totais do dia e produtos vendidos agrupados
+      parameters:
+        - $ref: "#/components/parameters/data"
+        - $ref: "#/components/parameters/fechado"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      data: { type: string, format: date }
+                      fechado: { type: [boolean, "null"] }
+                      total_valor: { type: number }
+                      total_itens: { type: number }
+                      total_vendas: { type: integer }
+                      por_produto:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            nome_produto: { type: string }
+                            preco_unitario: { type: number }
+                            total_qtd: { type: number }
+                            total_valor: { type: number }
+
+  /v1/caixa/fechamento:
+    post:
+      tags: [Caixa]
+      summary: Fecha o caixa do dia
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                data: { type: string, format: date, description: "Padrão: hoje" }
+      responses:
+        "200":
+          description: Caixa fechado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      data: { type: string, format: date }
+                      vendas_fechadas_agora: { type: integer }
+                      total_valor: { type: number }
+                      vendas: { type: array, items: { $ref: "#/components/schemas/Venda" } }
+        "422": { $ref: "#/components/responses/Validacao" }
+
+  /v1/relatorios/produtos:
+    get:
+      tags: [Relatórios]
+      summary: Preço de venda x último preço de compra, margem e estoque
+      parameters:
+        - { name: busca, in: query, schema: { type: string } }
+        - { name: com_estoque, in: query, schema: { type: boolean } }
+        - $ref: "#/components/parameters/page"
+        - { name: per_page, in: query, schema: { type: integer, default: 50, minimum: 1, maximum: 1000 } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: integer }
+                        nome_produto: { type: string }
+                        codigo_barras: { type: [string, "null"] }
+                        preco_venda: { type: number }
+                        valor_compra: { type: [number, "null"] }
+                        lucro_unitario: { type: [number, "null"] }
+                        margem_percentual: { type: [number, "null"] }
+                        estoque_total: { type: number }
+                  meta:
+                    allOf:
+                      - $ref: "#/components/schemas/Paginacao"
+                      - type: object
+                        properties:
+                          resumo:
+                            type: object
+                            properties:
+                              valor_estoque_venda: { type: number }
+                              valor_estoque_custo: { type: number }
+
+components:
+  securitySchemes:
+    apiKey:
+      type: apiKey
+      in: header
+      name: X-API-Key
+    bearer:
+      type: http
+      scheme: bearer
+
+  parameters:
+    id:
+      name: id
+      in: path
+      required: true
+      schema: { type: integer, minimum: 1 }
+    page:
+      name: page
+      in: query
+      schema: { type: integer, default: 1, minimum: 1 }
+    per_page:
+      name: per_page
+      in: query
+      schema: { type: integer, default: 50, minimum: 1, maximum: 200 }
+    produtoBusca:
+      name: produto
+      in: query
+      required: true
+      description: Trecho do nome do produto (mínimo 2 caracteres)
+      schema: { type: string, minLength: 2 }
+    data:
+      name: data
+      in: query
+      description: "Dia (AAAA-MM-DD). Padrão: hoje. Usa date(data_venda), a mesma regra da tela de vendas."
+      schema: { type: string, format: date }
+    fechado:
+      name: fechado
+      in: query
+      description: Filtra caixa aberto (0) ou fechado (1). Omitido = ambos.
+      schema: { type: boolean }
+
+  responses:
+    NaoAutorizado:
+      description: API key ausente ou inválida
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Erro" }
+    NaoEncontrado:
+      description: Recurso não encontrado
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Erro" }
+    Conflito:
+      description: Conflito com o estado atual
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Erro" }
+    Validacao:
+      description: Dados inválidos (details traz a mensagem por campo)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Erro" }
+          example:
+            error:
+              code: validacao
+              message: Dados inválidos.
+              details: { quantidade: Deve ser maior que 0. }
+
+  schemas:
+    Erro:
+      type: object
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum: [requisicao_invalida, nao_autorizado, nao_encontrado, metodo_nao_permitido, conflito, validacao, erro_interno]
+            message: { type: string }
+            details: { type: object, additionalProperties: { type: string } }
+
+    Paginacao:
+      type: object
+      properties:
+        page: { type: integer }
+        per_page: { type: integer }
+        total: { type: integer }
+        total_pages: { type: integer }
+
+    Situacao:
+      type: string
+      enum: [vencido, vence_em_30_dias, vence_em_60_dias, vence_em_90_dias, ok, sem_validade]
+
+    Produto:
+      type: object
+      properties:
+        id: { type: integer, example: 4 }
+        nome_produto: { type: string, example: VINAGRE ALCOOL FIGUEIRA PET 500ML }
+        codigo_barras: { type: [string, "null"] }
+        preco_venda: { type: number, example: 2.5 }
+        estoque_total: { type: number, example: 7.0 }
+
+    ProdutoDetalhe:
+      allOf:
+        - $ref: "#/components/schemas/Produto"
+        - type: object
+          properties:
+            lotes: { type: array, items: { $ref: "#/components/schemas/Lote" } }
+            ultima_compra:
+              type: [object, "null"]
+              properties:
+                preco: { type: number }
+                local: { type: [string, "null"] }
+                data_emissao: { type: [string, "null"], format: date-time }
+
+    Lote:
+      type: object
+      properties:
+        id: { type: integer }
+        validade: { type: [string, "null"], format: date, description: null = lote sem validade }
+        quantidade: { type: number }
+        dias_para_vencer: { type: [integer, "null"] }
+        situacao: { $ref: "#/components/schemas/Situacao" }
+
+    Compra:
+      type: object
+      properties:
+        id: { type: integer }
+        produto: { type: string }
+        produto_id: { type: [integer, "null"], description: id em estoque_produtos }
+        codigo_barras: { type: [string, "null"] }
+        preco: { type: number, description: Preço unitário pago }
+        quantidade: { type: [number, "null"] }
+        unidade: { type: [string, "null"] }
+        valor_total: { type: [number, "null"] }
+        preco_venda_atual: { type: [number, "null"] }
+        local: { type: [string, "null"] }
+        chave: { type: [string, "null"] }
+        numero_nota: { type: [string, "null"] }
+        data_emissao: { type: [string, "null"], format: date-time }
+        data_importacao: { type: [string, "null"], format: date-time }
+        status: { type: [string, "null"] }
+
+    NotaRecebida:
+      type: object
+      properties:
+        id: { type: integer }
+        chave: { type: string, pattern: "^[0-9]{44}$" }
+        tipo: { type: string, enum: [nfe, nfce, desconhecido] }
+        status: { type: string, enum: [pendente, processando, importada, erro] }
+        origem: { type: [string, "null"] }
+        mensagem: { type: [string, "null"] }
+        recebida_em: { type: [string, "null"], format: date-time }
+        processada_em: { type: [string, "null"], format: date-time }
+        ja_recebida: { type: boolean, description: Presente apenas nas respostas de POST /v1/notas }
+
+    Venda:
+      type: object
+      properties:
+        id: { type: integer }
+        nome_produto: { type: string }
+        quantidade: { type: number }
+        preco_unitario: { type: number }
+        valor_total: { type: number }
+        valor_recebido: { type: number }
+        troco: { type: number }
+        data_venda: { type: [string, "null"], format: date-time }
+        fechado: { type: boolean }

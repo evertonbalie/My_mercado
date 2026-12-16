@@ -1,0 +1,1 @@
+select data_emissao,* from  compras where produto like '%YP%' and  data_emissao BETWEEN '2026-05-01 00:53:36' and  '2026-11-01 00:53:36'

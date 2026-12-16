@@ -1,0 +1,2 @@
+# Bloqueia acesso web direto às classes, configuração e certificado
+Require all denied

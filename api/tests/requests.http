@@ -1,0 +1,128 @@
+# Requisições de exemplo para a extensão REST Client do VS Code (humao.rest-client).
+# Clique em "Send Request" acima de cada bloco. Troque @key pela chave do api/config.php.
+# ATENÇÃO: estas chamadas usam o banco REAL. As de escrita (POST/PATCH/DELETE) alteram dados.
+
+@base = http://my_mercado.test/api/v1
+@key = COLE-SUA-CHAVE-AQUI
+
+### Health (público)
+GET {{base}}/health
+
+### Produtos com estoque
+GET {{base}}/produtos?com_estoque=1&per_page=20
+X-API-Key: {{key}}
+
+### Busca por nome
+GET {{base}}/produtos?busca=arroz
+X-API-Key: {{key}}
+
+### Detalhe do produto
+GET {{base}}/produtos/4
+X-API-Key: {{key}}
+
+### Produto por código de barras
+GET {{base}}/produtos/codigo/7891234567895
+X-API-Key: {{key}}
+
+### Lotes (incluindo zerados)
+GET {{base}}/produtos/4/lotes?todos=1
+X-API-Key: {{key}}
+
+### Lotes vencendo em 30 dias
+GET {{base}}/estoque/vencendo?dias=30
+X-API-Key: {{key}}
+
+### Compras de um período
+GET {{base}}/compras?data_inicio=2026-09-01&data_fim=2026-09-30&order_by=preco&order_dir=asc
+X-API-Key: {{key}}
+
+### Nota fiscal
+GET {{base}}/notas/15260903995515014893650120002131771008230949
+X-API-Key: {{key}}
+
+### Enviar chave NFC-e do app Android (entra na fila)
+POST {{base}}/notas
+X-API-Key: {{key}}
+Content-Type: application/json
+
+{ "chave": "26260199999999000191650010000001231123456780", "origem": "android" }
+
+### Enviar a URL do QR Code (a chave é extraída)
+POST {{base}}/notas
+X-API-Key: {{key}}
+Content-Type: application/json
+
+{ "url": "https://app.sefa.pa.gov.br/consulta-nfce/#/consulta?p=26260199999999000191650010000001231123456780|2|1|1|1" }
+
+### Chaves recebidas (fila do app)
+GET {{base}}/notas/recebidas?status=pendente
+X-API-Key: {{key}}
+
+### Marcar chave recebida como importada
+PATCH {{base}}/notas/recebidas/1
+X-API-Key: {{key}}
+Content-Type: application/json
+
+{ "status": "importada", "mensagem": "Importada pelo importar.php" }
+
+### Estatísticas de preço
+GET {{base}}/precos/estatisticas?produto=azeite
+X-API-Key: {{key}}
+
+### Histórico de preço
+GET {{base}}/precos/historico?produto=azeite
+X-API-Key: {{key}}
+
+### Melhores preços
+GET {{base}}/precos/melhores?produto=azeite&limit=5
+X-API-Key: {{key}}
+
+### Vendas do dia
+GET {{base}}/vendas?data=2026-07-05
+X-API-Key: {{key}}
+
+### Resumo do caixa
+GET {{base}}/caixa/resumo?data=2026-07-05
+X-API-Key: {{key}}
+
+### Relatório de produtos
+GET {{base}}/relatorios/produtos?com_estoque=1&per_page=100
+X-API-Key: {{key}}
+
+### Erro 422 (exemplo)
+GET {{base}}/precos/historico
+X-API-Key: {{key}}
+
+# ---------- ESCRITA (altera o banco real) ----------
+
+### Alterar preço de venda
+PATCH {{base}}/produtos/4
+X-API-Key: {{key}}
+Content-Type: application/json
+
+{ "preco_venda": 2.5 }
+
+### Entrada de estoque
+POST {{base}}/produtos/4/movimentacoes
+X-API-Key: {{key}}
+Content-Type: application/json
+
+{ "operacao": "entrada", "quantidade": 1, "validade": "2030-12-31" }
+
+### Registrar venda
+POST {{base}}/vendas
+X-API-Key: {{key}}
+Content-Type: application/json
+
+{ "itens": [ { "produto_id": 4, "quantidade": 1 } ], "valor_recebido": 5 }
+
+### Estornar venda (troque o id)
+DELETE {{base}}/vendas/0
+X-API-Key: {{key}}
+
+### Fechar caixa
+POST {{base}}/caixa/fechamento
+X-API-Key: {{key}}
+Content-Type: application/json
+
+{ "data": "2026-10-20" }

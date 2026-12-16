@@ -1,0 +1,17 @@
+vendor/
+chrome_perfil/
+*.bak
+
+# API
+api/config.php
+api/logs/*.log
+
+# Notas fiscais
+nfe/config.php
+nfe/certificado/
+notas_xml/
+
+
+# Perfil do antigo robô Meu Danfe (pode apagar a pasta)
+chrome_perfil_meudanfe/
+backups/
