@@ -22,6 +22,7 @@ function topoPagina(string $titulo, string $ativo): void
     $menu = [
         'index' => ['index.php', 'fa-chart-line', 'Preços'],
         'notas' => ['notas_fiscais.php', 'fa-file-invoice', 'Notas Fiscais'],
+        'lancamentos' => ['lancamentos_mei.php', 'fa-book', 'Lançamentos MEI'],
         'despesas' => ['despesas_mei.php', 'fa-scale-balanced', 'Despesas & Limite MEI'],
         'estoque' => ['gestao_estoque.php', 'fa-boxes-stacked', 'Estoque'],
         'vendas' => ['vendas.php', 'fa-shopping-cart', 'Vendas (PDV)'],

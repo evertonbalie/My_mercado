@@ -620,10 +620,18 @@ class NotasRepositorio
     // DESPESAS / LIMITE MEI
     // =====================================================================
 
-    /** Receita do ano: valor informado manualmente, senão a soma das vendas do PDV. */
+    /**
+     * Receita do ano: valor informado manualmente; senão a soma dos Lançamentos MEI
+     * (quando o ano tem lançamentos); senão a soma das vendas do PDV.
+     */
     public function receitaAnual(int $ano): array
     {
         $manual = $this->config('mei_receita_' . $ano);
+        if ($manual !== null && (float) $manual <= 0) {
+            $manual = null; // "0" salvo pela tela significa "não informado"
+        }
+        $lanc = $this->lancamentosMei();
+        $lancamentos = $lanc && $lanc->temLancamentosNoAno($ano) ? array_sum($lanc->receitaMensal($ano)) : null;
         $pdv = 0.0;
         try {
             $st = $this->pdo->prepare("SELECT COALESCE(SUM(valor_total), 0) FROM vendas WHERE strftime('%Y', data_venda) = ?");
@@ -634,14 +642,30 @@ class NotasRepositorio
         }
         return [
             'pdv' => $pdv,
+            'lancamentos' => $lancamentos,
             'manual' => $manual !== null ? (float) $manual : null,
-            'valor' => $manual !== null ? (float) $manual : $pdv,
-            'fonte' => $manual !== null ? 'informada' : 'pdv',
+            'valor' => $manual !== null ? (float) $manual : ($lancamentos ?? $pdv),
+            'fonte' => $manual !== null ? 'informada' : ($lancamentos !== null ? 'lancamentos' : 'pdv'),
         ];
     }
 
+    private function lancamentosMei(): ?LancamentosMei
+    {
+        try {
+            require_once __DIR__ . '/LancamentosMei.php';
+            return new LancamentosMei($this->pdo);
+        } catch (Throwable $e) {
+            return null;
+        }
+    }
+
+    /** Receita por mês: dos Lançamentos MEI quando o ano tem lançamentos, senão das vendas do PDV. */
     public function receitaMensalPdv(int $ano): array
     {
+        $lanc = $this->lancamentosMei();
+        if ($lanc && $lanc->temLancamentosNoAno($ano)) {
+            return $lanc->receitaMensal($ano);
+        }
         $meses = array_fill(1, 12, 0.0);
         try {
             $st = $this->pdo->prepare("SELECT CAST(strftime('%m', data_venda) AS INTEGER) AS m, SUM(valor_total) AS v

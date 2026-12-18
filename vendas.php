@@ -1,6 +1,7 @@
 <?php
 // vendas.php
 require_once __DIR__ . '/api/bootstrap.php';
+require_once __DIR__ . '/nfe/LancamentosMei.php';
 
 use Api\Services\VendaService;
 
@@ -37,6 +38,8 @@ if (!in_array('valor_recebido', $cols)) {
 if (!in_array('troco', $cols)) {
     $pdo->exec('ALTER TABLE vendas ADD COLUMN troco REAL DEFAULT 0');
 }
+// Formas de pagamento (cadastradas em Lançamentos MEI); também cria a coluna vendas.forma_pagamento
+$formasPagamento = (new LancamentosMei($pdo))->formasPagamento(true);
 $ajax = $_GET['ajax'] ?? 0;
 if ($ajax) {
     header('Content-Type: application/json');
@@ -63,18 +66,35 @@ if ($ajax) {
 
     if ($acao === 'buscar_codigo') {
         $codigo = $_GET['codigo'] ?? '';
-        $stmt = $pdo->prepare("
-            SELECT p.nome_produto, p.preco_venda,
-                   COALESCE((SELECT SUM(quantidade) FROM estoque_lotes WHERE nome_produto = p.nome_produto), 0) as estoque_total
-            FROM estoque_produtos p
-            WHERE p.codigo_barras = :codigo
-        ");
-        $stmt->execute([':codigo' => $codigo]);
-        $prod = $stmt->fetch(PDO::FETCH_ASSOC);
+        $colunasBusca = 'p.nome_produto, p.preco_venda, COALESCE((SELECT SUM(quantidade) FROM estoque_lotes WHERE nome_produto = p.nome_produto), 0) as estoque_total';
+        // QR/código lido: código de barras; senão o nome do produto (QR de produto sem código leva o nome)
+        $codigo = trim((string) $codigo);
+        $prod = false;
+        foreach ([
+            'SELECT %s FROM estoque_produtos p WHERE p.codigo_barras = ? LIMIT 1',
+            'SELECT %s FROM estoque_produtos p WHERE p.nome_produto = ? LIMIT 1',
+            'SELECT %s FROM estoque_produtos p WHERE upper(trim(p.nome_produto)) = upper(?) LIMIT 1',
+        ] as $sqlBusca) {
+            if ($codigo === '') break;
+            $stmt = $pdo->prepare(sprintf($sqlBusca, $colunasBusca));
+            $stmt->execute([$codigo]);
+            if ($prod = $stmt->fetch(PDO::FETCH_ASSOC)) break;
+        }
+        if (!$prod && $codigo !== '') {
+            // nome antigo de produto renomeado/juntado
+            try {
+                require_once __DIR__ . '/nfe/CatalogoProdutos.php';
+                $stmt = $pdo->prepare('SELECT ' . $colunasBusca . ' FROM produtos_nomes_alternativos a JOIN estoque_produtos p ON p.id = a.produto_id WHERE a.nome_normalizado = ? LIMIT 1');
+                $stmt->execute([CatalogoProdutos::normalizar($codigo)]);
+                $prod = $stmt->fetch(PDO::FETCH_ASSOC);
+            } catch (Throwable $e) {
+                $prod = false;
+            }
+        }
         if ($prod) {
             echo json_encode(['status' => 'sucesso', 'produto' => $prod]);
         } else {
-            echo json_encode(['status' => 'erro', 'msg' => 'Produto não cadastrado com este código de barras!']);
+            echo json_encode(['status' => 'erro', 'msg' => 'Produto não encontrado para este código!']);
         }
         exit;
     }
@@ -99,7 +119,12 @@ if ($ajax) {
                 'quantidade' => floatval($item['quantidade']),
                 'preco_unitario' => floatval($item['preco_venda']),
             ], $itens);
-            $vendaService->registrar($itensVenda, floatval($dados['valor_recebido'] ?? 0));
+            $forma = trim((string) ($dados['forma_pagamento'] ?? ''));
+            if ($forma === '' && $formasPagamento) {
+                echo json_encode(['status' => 'erro', 'msg' => 'Escolha a forma de pagamento!']);
+                exit;
+            }
+            $vendaService->registrar($itensVenda, floatval($dados['valor_recebido'] ?? 0), $forma !== '' ? $forma : null);
 
             echo json_encode(['status' => 'sucesso', 'msg' => 'Venda finalizada e estoque atualizado!']);
         } catch (Exception $ex) {
@@ -170,6 +195,16 @@ $stats = $stmtStats->fetch(PDO::FETCH_ASSOC);
 $totalValor = $stats['total_valor'] ?? 0.00;
 $totalItens = $stats['total_itens'] ?? 0;
 $totalVendas = $stats['total_vendas'] ?? 0;
+
+// Total do caixa por forma de pagamento
+$stmtFormas = $pdo->prepare("
+    SELECT COALESCE(NULLIF(forma_pagamento, ''), 'Não informada') AS forma, SUM(valor_total) AS total
+    FROM vendas
+    WHERE date(data_venda) = :data AND fechado = :fechado
+    GROUP BY 1 ORDER BY 2 DESC
+");
+$stmtFormas->execute([':data' => $dataFiltro, ':fechado' => $filtroFechado]);
+$totaisPorForma = $stmtFormas->fetchAll(PDO::FETCH_ASSOC);
 
 // Produtos vendidos agrupados
 $stmtAgrupado = $pdo->prepare("
@@ -710,6 +745,12 @@ $todosProdutos = $stmtProdutosTodos->fetchAll(PDO::FETCH_ASSOC);
             font-size: 0.9rem;
             color: #64748b;
         }
+        .formas-pg { display: flex; flex-wrap: wrap; gap: 6px; }
+        .forma-pg { display: inline-flex; align-items: center; gap: 6px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; font-weight: 600; font-size: .9rem; }
+        .forma-pg:has(input:checked) { border-color: var(--success); background: rgba(16, 185, 129, .12); }
+        .forma-pg input { margin: 0; }
+        .lista-formas { list-style: none; padding: 0; margin: 0 0 16px; font-size: .9rem; }
+        .lista-formas li { display: flex; justify-content: space-between; padding: 5px 2px; border-bottom: 1px dashed var(--border); }
     </style>
 </head>
 <body>
@@ -811,6 +852,14 @@ $todosProdutos = $stmtProdutosTodos->fetchAll(PDO::FETCH_ASSOC);
     </div>
 </div>
 <div class="form-group" style="margin-top:15px;">
+    <label>Forma de pagamento <a href="lancamentos_mei.php?aba=formas" title="Cadastrar / editar formas" style="font-size:.85em">(editar)</a></label>
+    <div class="formas-pg" id="formasPg">
+        <?php foreach ($formasPagamento as $i => $fp): ?>
+            <label class="forma-pg"><input type="radio" name="formaPagamento" value="<?= htmlspecialchars($fp['nome']) ?>" data-tipo="<?= htmlspecialchars($fp['tipo']) ?>" <?= $i === 0 ? 'checked' : '' ?> onchange="updateTroco()"> <?= htmlspecialchars($fp['nome']) ?></label>
+        <?php endforeach; ?>
+    </div>
+</div>
+<div class="form-group" style="margin-top:15px;" id="grupoValorRecebido">
     <label for="inputValorRecebido">Valor Recebido</label>
     <input type="number" id="inputValorRecebido" class="input-control" min="0" step="0.01" placeholder="R$ 0,00">
 </div>
@@ -864,6 +913,14 @@ $todosProdutos = $stmtProdutosTodos->fetchAll(PDO::FETCH_ASSOC);
                             <div class="val"><?= number_format($totalItens, 2, ',', '.') ?></div>
                         </div>
                     </div>
+
+                    <?php if ($totaisPorForma): ?>
+                    <ul class="lista-formas">
+                        <?php foreach ($totaisPorForma as $tf): ?>
+                            <li><span><?= htmlspecialchars($tf['forma']) ?></span><b>R$ <?= number_format($tf['total'], 2, ',', '.') ?></b></li>
+                        <?php endforeach; ?>
+                    </ul>
+                    <?php endif; ?>
 
                     <div style="background-color: #f8fafc; border-radius: 8px; border: 1px solid var(--border); padding: 15px; margin-bottom: 20px; text-align: center;">
                         <span style="font-weight: 600; font-size: 0.9rem; color: #475569;">
@@ -1011,6 +1068,11 @@ function updateTroco() {
     const troco = recebido - total;
     const trocoFormatted = (troco > 0 ? troco : 0).toLocaleString('pt-BR', {minimumFractionDigits:2});
     valTroco.innerText = 'R$ ' + trocoFormatted;
+    // Valor recebido e troco só fazem sentido em dinheiro
+    const formaSel = document.querySelector('input[name="formaPagamento"]:checked');
+    const emDinheiro = !formaSel || formaSel.dataset.tipo === 'dinheiro';
+    document.getElementById('grupoValorRecebido').style.display = emDinheiro ? '' : 'none';
+    valTroco.parentElement.style.display = emDinheiro ? '' : 'none';
 }
 // Atualiza troco sempre que o valor recebido mudar
 inputValorRecebido.addEventListener('input', updateTroco);
@@ -1136,7 +1198,7 @@ inputValorRecebido.addEventListener('input', updateTroco);
 
         // Processa o código de barras digitado ou bipado
         function processarCodigoBarras(codigo) {
-            fetch(`vendas.php?ajax=1&acao=buscar_codigo&codigo=${codigo}`)
+            fetch(`vendas.php?ajax=1&acao=buscar_codigo&codigo=${encodeURIComponent(codigo)}`)
                 .then(res => res.json())
                 .then(data => {
                     if (data.status === 'sucesso') {
@@ -1276,10 +1338,11 @@ updateTroco();
             }
 
             const valorRecebido = document.getElementById('inputValorRecebido').value || '0';
+            const formaSel = document.querySelector('input[name="formaPagamento"]:checked');
             fetch('vendas.php?ajax=1&acao=finalizar_venda', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ itens: carrinho, valor_recebido: valorRecebido })
+                body: JSON.stringify({ itens: carrinho, valor_recebido: valorRecebido, forma_pagamento: formaSel ? formaSel.value : '' })
             })
             .then(res => res.json())
             .then(data => {

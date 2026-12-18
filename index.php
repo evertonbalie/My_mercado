@@ -416,6 +416,7 @@ if ($termoBusca) {
                 <a class="btn-link btn-secondary" href="gestao_estoque.php">Estoque</a>
                 <a class="btn-link btn-secondary" href="vendas.php">Vendas</a>
                 <a class="btn-link btn-secondary" href="notas_fiscais.php">Notas</a>
+                <a class="btn-link btn-secondary" href="lancamentos_mei.php">Lançamentos</a>
                 <a class="btn-link btn-secondary" href="despesas_mei.php">Despesas</a>
                 <a class="btn-link btn-secondary" href="api_chaves.php">API</a>
             </div>

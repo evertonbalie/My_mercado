@@ -162,23 +162,34 @@ function extrairCnpjNfce(string $texto, string $html): string
 
 function extrairTotalNfce(string $texto, string $html): float
 {
+    // 1. Elemento do rodapé da consulta SEFAZ (ex.: <span class="totalNumb txtMax">520,19</span>)
+    if (preg_match('/class="[^"]*\btotalNumb\b[^"]*\btxtMax\b[^"]*"[^>]*>\s*([\d.,]+)\s*</iu', $html, $m) === 1) {
+        $valor = normalizarValorNfce($m[1]);
+        if ($valor > 0) {
+            return $valor;
+        }
+    }
+
+    // 2. Rótulos do total da nota. NÃO usar "Vl. Total": esse rótulo aparece em cada item
+    //    e fazia a importação pegar o maior item (ex.: 71,60) no lugar do total (520,19).
+    //    O separador aceita "R$:", "R$ ", ":" etc. entre o rótulo e o número.
     $fontes = [$texto, strip_tags($html)];
     $padroes = [
-        '/(?:Valor\s+Total|Total\s+da\s+Nota|Vl\.?\s*Total)[:\s]*R?\$?\s*([\d.,]+)/iu',
-        '/Total\s*[:\s]*R?\$?\s*([\d.,]+)/iu',
+        '/Valor\s+a\s+pagar\s*(?:R\$)?[\s:]*([\d.,]+)/iu',
+        '/(?:Valor\s+total|Total\s+da\s+nota)\s*(?:R\$)?[\s:]*([\d.,]+)/iu',
     ];
 
     foreach ($padroes as $padrao) {
-        $encontrados = [];
         foreach ($fontes as $fonte) {
             if (preg_match_all($padrao, $fonte, $matches) > 0) {
-                foreach ($matches[1] as $valor) {
-                    $encontrados[] = normalizarValorNfce($valor);
+                // O total da nota vem depois dos itens: usa a última ocorrência válida.
+                foreach (array_reverse($matches[1]) as $valor) {
+                    $numero = normalizarValorNfce($valor);
+                    if ($numero > 0) {
+                        return $numero;
+                    }
                 }
             }
-        }
-        if ($encontrados) {
-            return max($encontrados);
         }
     }
     return 0.0;

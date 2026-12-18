@@ -138,7 +138,7 @@ topoPagina('Despesas & Limite MEI', 'despesas');
         <div class="valor"><?= moeda($totalCnpj + $totalCpf + $totalOutro) ?></div><div class="muted"><?= $resumo['qtd']['CNPJ'] + $resumo['qtd']['CPF'] + $resumo['qtd']['OUTRO'] ?> notas no ano</div></div>
     <div class="tile"><div class="rot">Faturamento do MEI</div>
         <div class="valor"><?= moeda($fat) ?></div>
-        <div class="muted"><?= $receita['fonte'] === 'informada' ? 'valor informado manualmente' : 'soma das vendas do PDV' ?></div></div>
+        <div class="muted"><?= ['informada' => 'valor informado manualmente', 'lancamentos' => 'soma dos <a href="lancamentos_mei.php">Lançamentos MEI</a>', 'pdv' => 'soma das vendas do PDV'][$receita['fonte']] ?></div></div>
 </div>
 
 <div class="card">

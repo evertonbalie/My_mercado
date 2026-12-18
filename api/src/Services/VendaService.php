@@ -18,7 +18,7 @@ final class VendaService extends Service
      * @param array<int, array{nome_produto: string, quantidade: float, preco_unitario: float}> $itens
      * @return array{ids: int[], total: float, valor_recebido: float, troco: float}
      */
-    public function registrar(array $itens, float $valorRecebido): array
+    public function registrar(array $itens, float $valorRecebido, ?string $formaPagamento = null): array
     {
         $total = 0.0;
         foreach ($itens as $item) {
@@ -27,21 +27,33 @@ final class VendaService extends Service
         $troco = max(0, $valorRecebido - $total);
         $estoque = new EstoqueService($this->pdo);
 
-        $ids = $this->transacao(function () use ($itens, $valorRecebido, $troco, $estoque) {
+        $formaPagamento = $formaPagamento !== null ? trim($formaPagamento) : null;
+        $ids = $this->transacao(function () use ($itens, $valorRecebido, $troco, $estoque, $formaPagamento) {
             $ids = [];
             foreach ($itens as $item) {
-                $this->executar(
-                    'INSERT INTO vendas (nome_produto, quantidade, preco_unitario, valor_total, valor_recebido, troco)
-                     VALUES (?, ?, ?, ?, ?, ?)',
-                    [
-                        $item['nome_produto'],
-                        $item['quantidade'],
-                        $item['preco_unitario'],
-                        $item['quantidade'] * $item['preco_unitario'],
-                        $valorRecebido,
-                        $troco,
-                    ]
-                );
+                $params = [
+                    $item['nome_produto'],
+                    $item['quantidade'],
+                    $item['preco_unitario'],
+                    $item['quantidade'] * $item['preco_unitario'],
+                    $valorRecebido,
+                    $troco,
+                ];
+                // A coluna forma_pagamento só existe depois que a tela de vendas/lançamentos rodou a migração
+                if ($formaPagamento !== null && $formaPagamento !== '') {
+                    $params[] = $formaPagamento;
+                    $this->executar(
+                        'INSERT INTO vendas (nome_produto, quantidade, preco_unitario, valor_total, valor_recebido, troco, forma_pagamento)
+                         VALUES (?, ?, ?, ?, ?, ?, ?)',
+                        $params
+                    );
+                } else {
+                    $this->executar(
+                        'INSERT INTO vendas (nome_produto, quantidade, preco_unitario, valor_total, valor_recebido, troco)
+                         VALUES (?, ?, ?, ?, ?, ?)',
+                        $params
+                    );
+                }
                 $ids[] = (int) $this->pdo->lastInsertId();
                 $estoque->baixarFifo($item['nome_produto'], $item['quantidade'], permitirNegativo: true);
             }

@@ -542,6 +542,66 @@ class CatalogoProdutos
         return ['nome' => $nome, 'juntados' => count($outros), 'estoque' => (float) $estoque->fetchColumn()] + $total;
     }
 
+    /**
+     * Regra "um código de barras = um produto": junta todos os cadastros que têm o mesmo EAN,
+     * seja na coluna codigo_barras ou escrito no nome (ex.: "AGUA X 1,5LT. 7898913408180").
+     * Fica o cadastro com código de barras, mais compras/vendas e mais antigo; os outros são
+     * apagados depois de passarem estoque, compras e vendas para ele. O nome perde o EAN colado.
+     * Com $simular = true só devolve o que seria feito.
+     * @return array<int, array{ean:string, manter:array, juntar:array, nome:string, erro?:string}>
+     */
+    public function juntarPorCodigoBarras(bool $simular = false): array
+    {
+        $this->preparar();
+        $produtos = $this->pdo->query("SELECT p.id, p.nome_produto, p.codigo_barras,
+                (SELECT COUNT(*) FROM compras c WHERE c.produto = p.nome_produto) AS compras,
+                (SELECT COUNT(*) FROM vendas v WHERE v.nome_produto = p.nome_produto) AS vendas
+            FROM estoque_produtos p ORDER BY p.id")->fetchAll(PDO::FETCH_ASSOC);
+
+        $porEan = [];
+        foreach ($produtos as $p) {
+            $ean = self::eanValido($p['codigo_barras'] ?? '') ?: self::eanDoItem($p['nome_produto']);
+            if ($ean === '' && !empty($p['codigo_barras'])) {
+                $ean = trim((string) $p['codigo_barras']); // código interno (não EAN): também é único
+            }
+            if ($ean !== '') {
+                $porEan[$ean][] = $p + ['compras' => 0, 'vendas' => 0];
+            }
+        }
+
+        $resultado = [];
+        foreach ($porEan as $ean => $grupo) {
+            if (count($grupo) < 2) {
+                continue;
+            }
+            usort($grupo, [self::class, 'melhorParaManter']);
+            $manter = array_shift($grupo);
+            $nome = self::nomeLimpo($manter['nome_produto']);
+            $item = ['ean' => (string) $ean, 'manter' => $manter, 'juntar' => $grupo, 'nome' => $nome];
+            if (!$simular) {
+                $this->pdo->beginTransaction();
+                try {
+                    // EAN do grupo vai para a coluna de quem fica (juntar exige um só código)
+                    $this->pdo->prepare('UPDATE estoque_produtos SET codigo_barras = NULL WHERE id IN ('
+                        . implode(',', array_map('intval', array_column($grupo, 'id'))) . ')')->execute();
+                    $this->pdo->prepare('UPDATE estoque_produtos SET codigo_barras = ? WHERE id = ?')->execute([(string) $ean, $manter['id']]);
+                    $nomeFinal = $this->idPorNome($nome) !== null && $nome !== $manter['nome_produto'] ? null : $nome;
+                    $r = $this->juntar((int) $manter['id'], array_column($grupo, 'id'), $nomeFinal);
+                    $item['nome'] = $r['nome'];
+                    $this->pdo->commit();
+                } catch (Throwable $e) {
+                    $this->pdo->rollBack();
+                    $item['erro'] = $e->getMessage();
+                }
+            }
+            $resultado[] = $item;
+        }
+        if (!$simular) {
+            $this->garantirEanUnico();
+        }
+        return $resultado;
+    }
+
     /** Passa estoque, compras e vendas de um nome para outro (o estoque é somado). */
     private function moverNome(string $de, string $para): array
     {
